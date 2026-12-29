@@ -1,0 +1,251 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Infection Island</title>
+<style>body{margin:0;overflow:hidden;font:14px sans-serif}#help{position:fixed;top:8px;left:8px;color:#fff;background:#0008;padding:8px;border-radius:6px}</style></head><body>
+<div id="help">VR: push off the floor and walls with your hands. Touch a block to vote.<br>Computer: drag to look, WASD to move, Space to jump, 1/2/3 to vote.</div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {Reflector} from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/objects/Reflector.js';
+import {VRButton} from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/webxr/VRButton.js';
+const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z), R=(a,b)=>a+Math.random()*(b-a);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight); renderer.xr.enabled=true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x87b5e8);
+scene.add(new THREE.HemisphereLight(0xffffff,0x555555,1.8));
+const sun=new THREE.DirectionalLight(0xfff0d0,1.6); sun.position.set(4,10,6); scene.add(sun);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,200), rig=new THREE.Group();
+camera.position.y=.9; rig.add(camera); scene.add(rig);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+const BOX=new THREE.BoxGeometry(1,1,1), BALL=new THREE.SphereGeometry(.5,20,14), CYL=new THREE.CylinderGeometry(.5,.5,2,10);
+let solids=[];
+function part(geo,parent,pos,size,color,solid){
+  const m=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color}));
+  m.position.copy(pos); m.scale.copy(size); parent.add(m);
+  if(solid) solids.push(new THREE.Box3().setFromCenterAndSize(pos,size));
+  return m;
+}
+function label(parent,pos,w){
+  const c=document.createElement('canvas'); c.width=512; c.height=256;
+  const tex=new THREE.CanvasTexture(c), s=new THREE.Sprite(new THREE.SpriteMaterial({map:tex}));
+  s.position.copy(pos); s.scale.set(w,w/2,1); parent.add(s);
+  let last;
+  return text=>{ if(text===last)return; last=text;
+    const g=c.getContext('2d'); g.clearRect(0,0,512,256); g.font='bold 52px sans-serif'; g.textAlign='center'; g.fillStyle='#fff'; g.strokeStyle='#000'; g.lineWidth=8;
+    text.split('\n').forEach((t,i)=>{g.strokeText(t,256,70+i*65);g.fillText(t,256,70+i*65)}); tex.needsUpdate=true; };
+}
+
+const BROWN=0x61381a, TAN=0xd9a673, GREEN=0x4dbf33, TOP=6.2;
+const names=['JUNGLE','ICE PEAKS','LAVA CITY'], mapColors=[0x339933,0x99d9ff,0xff590d];
+const buttons=[0,1,2].map(i=>V((i-1)*.8,.9,-51));
+const lobby=new THREE.Group(); scene.add(lobby);
+part(BOX,lobby,V(0,-.5,-50),V(10,1,10),0x808080);
+const tags=buttons.map((p,i)=>{part(BOX,lobby,p,V(.3,.3,.3),mapColors[i]);return label(lobby,V(p.x,1.4,-51),.75)});
+const timer=label(lobby,V(0,2.1,-51),1.4); label(lobby,V(0,2.9,-51),2.4)('INFECTION ISLAND');
+const lobbySolids=[new THREE.Box3(V(-5,-1,-55),V(5,0,-45))];
+
+const hub=new THREE.Group(); scene.add(hub);
+part(BOX,hub,V(0,-.5,-80),V(14,1,14),0x3d7a35);
+const portal=V(0,1.3,-84);
+const ring=new THREE.Mesh(new THREE.TorusGeometry(1.2,.15,10,32),new THREE.MeshBasicMaterial({color:0x66ff33})); ring.position.copy(portal); hub.add(ring);
+const swirl=new THREE.Mesh(new THREE.CircleGeometry(1.1,7),new THREE.MeshBasicMaterial({color:0x22aa55,transparent:true,opacity:.6})); swirl.position.copy(portal); hub.add(swirl);
+label(hub,V(0,3.3,-84),2.6)('INFECTION MODE\nwalk into the portal\nVERSION 8\npush with your hands');
+const frame=part(BOX,hub,V(-3.63,1.45,-81.63),V(3.3,2.8,.08),0xffc233); frame.rotation.y=Math.PI/4;
+const mirror=new Reflector(new THREE.PlaneGeometry(3,2.5),{textureWidth:768,textureHeight:640,color:0xbbbbbb});
+mirror.position.set(-3.55,1.45,-81.55); mirror.rotation.y=Math.PI/4; mirror.camera.layers.enable(3); hub.add(mirror);
+const hubSolids=[new THREE.Box3(V(-7,-1,-87),V(7,0,-73))];
+let inHub=false;
+function openHub(){ openLobby(); inHub=true; inLobby=false; lobby.visible=false; hub.visible=true; solids=hubSolids; teleport(V(0,.1,-78)); }
+
+// ---------- monkeys ----------
+const monkeys=[];
+function monkey(isPlayer){
+  const n=monkeys.length, color=[0x7a4a24,0x8a5a2b,0x4a2c17,0xa8672f,0x5c5c66,0xc08a45,0x6b2f22][n];
+  const root=new THREE.Group(), headG=new THREE.Group(), fur=[]; scene.add(root); root.add(headG);
+  const add=(parent,g,x,y,z,sx,sy,sz,c)=>{const m=part(g,parent,V(x,y,z),V(sx,sy,sz),c===undefined?color:c); if(c===undefined)fur.push(m); return m};
+  const p=(...a)=>add(root,BALL,...a), q=(...a)=>add(headG,BALL,...a);
+  const DARK=0x241208, PINK=0xd98b7c;
+  p(0,.6,0,.52,.6,.42); p(0,.78,0,.68,.38,.44); p(0,.58,.15,.38,.48,.18,TAN); p(0,.8,.17,.46,.24,.14,TAN);
+  for(const x of[-1,1]){ p(.3*x,.8,0,.24,.24,.24); p(.17*x,.34,.02,.24,.3,.26); add(root,CYL,.17*x,.19,.02,.14,.12,.14); p(.18*x,.06,.09,.2,.12,.32,TAN);
+    for(const t of[-.06,0,.06]) p(.18*x+t,.05,.25,.065,.07,.09,TAN) }
+  for(let i=0;i<11;i++) p(0,.44+Math.sin(i*.45)*.12+i*i*.006,-.2-Math.sin(i*.29)*.3,.11-i*.004,.11-i*.004,.11-i*.004);
+  p(0,.93,0,.3,.2,.28); p(0,.5,.232,.05,.05,.02,DARK);
+  for(const x of[-1,1]){ p(.13*x,.82,.2,.2,.15,.1,TAN); q(.075*x,1.005,.318,.07,.025,.03,DARK).rotation.z=.5*x; q(.2*x,1.07,.11,.16,.15,.13); }
+  q(.0,.985,.325,.09,.04,.03,PINK);
+  q(0,1.14,0,.52,.48,.48);
+  for(const x of[-1,1]){ q(.09*x,1.18,.16,.23,.25,.18,TAN); q(.28*x,1.16,-.01,.21,.23,.09); q(.29*x,1.16,.03,.13,.15,.04,PINK);
+    q(.09*x,1.19,.248,.11,.13,.05,0xffffff); q(.088*x,1.185,.274,.07,.085,.025,DARK); q(.07*x,1.215,.288,.025,.025,.01,0xffffff);
+    q(.095*x,1.28,.235,.14,.045,.06); q(.14*x,1.07,.19,.09,.07,.05,PINK); q(.032*x,1.08,.34,.025,.02,.015,DARK) }
+  q(0,1.04,.21,.32,.22,.24,TAN); q(0,.995,.315,.15,.028,.02,DARK);
+  for(const [x,y,t] of [[0,1.39,0],[-.06,1.37,.5],[.06,1.37,-.5]]) q(x,y,.02,.07,.17,.08).rotation.z=t;
+  if(n&&n%2){ q(0,1.33,0,.44,.2,.44,0x2266ee); q(0,1.33,.22,.3,.04,.22,0x2266ee) }
+  else if(n){ add(headG,BOX,0,1.33,.02,.5,.07,.48,0xe02b3c) }
+  if(isPlayer){ headG.position.y=-.4; headG.traverse(o=>o.layers.set(3)) }
+  const hands=[-1,1].map(x=>p(.4*x,.25,.1,.19,.17,.19)), arms=[0,1].map(()=>[add(root,CYL,0,0,0,.1,.1,.1),add(root,CYL,0,0,0,.1,.1,.1),p(0,0,0,.17,.17,.17)]);
+  hands.forEach((h,i)=>{ for(const [x,y,z] of [[-.3,0,.5],[0,0,.55],[.3,0,.5],[i?-.55:.55,-.1,.15]]) part(BALL,h,V(x,y,z),V(.3,.3,.55),TAN) });
+  const m={root,fur,color,hands,arms,isPlayer,zombie:false,wander:V(),tree:-1}; monkeys.push(m); return m;
+}
+const player=monkey(true); for(let i=0;i<6;i++) monkey(false);
+const setZombie=(m,z)=>{m.zombie=z; m.fur.forEach(f=>f.material.color.set(z?GREEN:m.color))};
+
+// ---------- hands and movement ----------
+const vel=V(), head=V();
+const hands=[0,1].map(i=>{const grip=renderer.xr.getControllerGrip(i), c=renderer.xr.getController(i), h={grip,pos:V(),side:i,touching:false,point:V(),normal:V()};
+  c.addEventListener('connected',e=>{h.side=e.data.handedness==='right'?1:0; h.pad=e.data.gamepad}); rig.add(grip,c); return h});
+let wasTouching=false; const hist=[];
+function teleport(feet){ rig.position.set(feet.x-camera.position.x,feet.y,feet.z-camera.position.z); vel.set(0,0,0); hist.length=0; wasTouching=false; hands.forEach(h=>h.touching=false); }
+const updateHead=()=>head.copy(rig.position).add(camera.position);
+const keys={};
+function move(dt){
+  const vr=renderer.xr.isPresenting; updateHead();
+  const push=V(); let n=0;
+  for(const h of hands){
+    if(vr){ h.pos.copy(rig.position).add(h.grip.position).sub(head).multiplyScalar(1.25).add(head); }
+    else { h.pos.set(h.side?.3:-.3,-.4,-.5).applyQuaternion(camera.quaternion).add(head); continue; }
+    if(h.touching){
+      const wall=Math.abs(h.normal.y)<.5, away=h.pos.clone().sub(h.point).dot(h.normal);
+      if(wall) h.point.y-=1.4*dt;
+      if(away>(wall?.02:.008)||h.pos.distanceTo(h.point)>.5||h.point.distanceTo(head)>1.2) h.touching=false;
+    } else {
+      const d=h.pos.clone().sub(head), len=d.length(), ray=new THREE.Ray(head,d.normalize());
+      let best=len;
+      for(const b of solids){
+        const e=b.clone().expandByScalar(.14), hit=ray.intersectBox(e,V());
+        if(!hit||e.containsPoint(head)) continue;
+        const dist=hit.distanceTo(head); if(dist>best) continue;
+        best=dist; h.touching=true; h.point.copy(hit);
+        const q=hit.clone().sub(b.clampPoint(hit,V())); h.normal.copy(q.normalize());
+      }
+    }
+    if(h.touching){ const p=h.point.clone().sub(h.pos);
+      if(vr&&h.normal.y>.5){ const f=camera.getWorldDirection(V()).setY(0).normalize(), back=p.dot(f);
+        if(back<0){ h.point.addScaledVector(f,-back); p.addScaledVector(f,-back); } }
+      if(Math.abs(h.normal.y)<.5&&p.y>0)p.y*=1.05; push.add(p); n++; }
+  }
+  if(n){ vel.copy(push.divideScalar(n*dt)).clampLength(0,9); hist.push(vel.clone()); if(hist.length>7)hist.shift(); }
+  else { if(wasTouching&&hist.length){ const avg=hist.reduce((a,v)=>a.add(v),V()).divideScalar(hist.length); if(avg.length()>vel.length()) vel.copy(avg); vel.multiplyScalar(1.45).clampLength(0,11); hist.length=0; } vel.y-=9.81*dt; }
+  wasTouching=n>0;
+  if(!vr){
+    const f=camera.getWorldDirection(V()).setY(0).normalize(), r=V(-f.z,0,f.x);
+    const w=f.multiplyScalar(!!keys.KeyW-!!keys.KeyS).add(r.multiplyScalar(!!keys.KeyD-!!keys.KeyA)).multiplyScalar(5);
+    vel.x=w.x; vel.z=w.z; if(keys.Space&&Math.abs(vel.y)<.3) vel.y=6;
+  }
+  rig.position.addScaledVector(vel,dt);
+  if(vr&&n){ const extra=flat(vel).multiplyScalar(1.25*dt); rig.position.add(extra); hands.forEach(h=>{if(h.touching)h.point.add(extra)}); }
+  updateHead();
+  let grounded=false;
+  // body: a ball just under the head (desktop: at the feet)
+  const c=head.clone(); c.y-=vr?.45:.7;
+  for(const b of solids){
+    const q=b.clampPoint(c,V()), d=c.clone().sub(q), len=d.length();
+    if(len>=.2||len===0) continue;
+    d.divideScalar(len); const fix=d.clone().multiplyScalar(.2-len); rig.position.add(fix); c.add(fix);
+    if(d.y>.7) grounded=true; const into=vel.dot(d); if(into<0) vel.addScaledVector(d,-into);
+  }
+  if(grounded&&!n){ const k=Math.exp(-5*dt); vel.x*=k; vel.z*=k; }
+  updateHead();
+}
+
+// ---------- game ----------
+let inLobby, map, water, trees, lobbyTime, myVote, bots, roundTime=0, restart=0, time=0;
+function openLobby(){
+  inHub=false; hub.visible=false; inLobby=true; lobbyTime=restart=0; myVote=-1; if(map)scene.remove(map); map=null;
+  lobby.visible=true; solids=lobbySolids;
+  bots=monkeys.slice(1).map(()=>({v:Math.random()*3|0,t:R(2,10)}));
+  monkeys.forEach(m=>{setZombie(m,false); m.root.visible=m.isPlayer});
+  teleport(V(0,.1,-50));
+}
+function startRound(pick){
+  inLobby=false; lobby.visible=false; solids=[]; map=new THREE.Group(); scene.add(map); roundTime=0;
+  const [ground,wall,trunk,roof,w]=[[0x337326,0x808080,BROWN,0x1a591a,1],[0xffffff,0x80b3e6,0x99d9ff,0xffffff,2],[0x26262b,0x4d1a1a,0x808080,0x40404a,3]][pick];
+  trees=[[[0,0],[12,10],[-13,8],[11,-10],[-11,-11],[0,-18],[19,0],[-19,-2]],
+    [[0,0],[14,14],[-14,14],[14,-12],[-14,-12],[0,-17],[19,1],[-19,1]],
+    [[0,0],[11,0],[-11,0],[0,-11],[12,11],[-12,11],[12,-13],[-12,-13]]][pick].map(([x,z])=>V(x*1.6,0,z*1.6));
+  trees.push(...[[-30,-30],[30,-30],[-30,30],[30,30],[0,-34],[-34,6],[34,6]].map(([x,z])=>V(x,0,z)));
+  part(BOX,map,V(0,-.5,0),V(80,1,80),ground,true);
+  for(const s of[-1,1]){part(BOX,map,V(40*s,4,0),V(1,8,80),wall,true);part(BOX,map,V(0,4,40*s),V(80,8,1),wall,true)}
+  for(const t of trees){part(BOX,map,V(t.x,3,t.z),V(w,6,w),trunk,true);part(BOX,map,V(t.x,6,t.z),V(4,.4,4),roof,true);part(CYL,map,V(t.x-2.15,3.1,t.z),V(.12,3.1,.12),GREEN)}
+  const block=(x,y,z,sx,sy,sz,c)=>part(BOX,map,V(x,y,z),V(sx,sy,sz),c,true);
+  for(const [x,z] of [[6,4],[-6,-4],[17,-18],[-18,17]]) for(let i=0;i<4;i++) block(x*1.6+i*1.3,(i+1)*.3,z*1.6,1.2,(i+1)*.6,1.6,trunk); // stairs
+  for(const [x,z] of [[-6,13],[8,-4],[16,7],[-17,-17],[4,-8],[-7,3]]){ block(x*1.6,.5,z*1.6,1.5,1,1.5,roof); block(x*1.6+2,1,z*1.6+1.5,1,2,1,wall) } // jump boxes
+  for(const [x,z] of [[-16,0],[16,-5],[0,12]]) block(x*1.6,2,z*1.6,.6,4,5,wall); // climbing walls
+  for(const [x,y,z] of [[5,3,14],[9,3.6,17],[-5,3,-15],[-9,4,-18],[20,3,-10],[-20,3,9]]) block(x*1.6,y,z*1.6,3,.3,3,roof); // floating platforms
+  water=part(BOX,map,V(0,-1,0),V(79,.1,79),pick===2?0xff590d:0x1a66e6);
+  teleport(V(0,.1,30));
+  monkeys.forEach(m=>{setZombie(m,false); m.root.visible=true; if(!m.isPlayer){m.root.position.copy(randomPoint()); m.wander.copy(m.root.position); m.tree=-1}});
+  setZombie(monkeys[1+(Math.random()*6|0)],true);
+}
+const randomPoint=()=>V(R(-36,36),0,R(-36,10));
+const center=m=>m.isPlayer?head.clone().setY(head.y-.3):m.root.position.clone().setY(m.root.position.y+.7);
+const flat=v=>v.clone().setY(0), vine=i=>trees[i].clone().setX(trees[i].x-2.15);
+const nearest=p=>trees.reduce((b,t,i)=>flat(p).distanceTo(t)<flat(p).distanceTo(trees[b])?i:b,0);
+const towards=(a,b,s)=>{const d=b.clone().sub(a),l=d.length();return l<=s?b.clone():a.clone().addScaledVector(d,s/l)};
+function moveBot(b,level,dt){
+  let near=null,best=8; const pos=b.root.position;
+  for(const o of monkeys){const d=center(b).distanceTo(center(o)); if(o!==b&&o.zombie!==b.zombie&&d<best){best=d;near=o}}
+  if(near) b.wander.copy(b.zombie?center(near):pos.clone().add(pos.clone().sub(center(near)).normalize().multiplyScalar(4)));
+  else if(flat(pos).distanceTo(flat(b.wander))<1) b.wander.copy(randomPoint());
+  let want=-1;
+  if(b.zombie&&near&&center(near).y>2.5) want=nearest(center(near)); else if(!b.zombie&&near&&center(near).y<4) want=nearest(pos);
+  if(level>.1&&want<0) want=nearest(pos);
+  const step=(b.zombie?5:4.5)*dt, clamp=THREE.MathUtils.clamp;
+  let goal=flat(b.wander), next, climbing=false; goal.x=clamp(goal.x,-37,37); goal.z=clamp(goal.z,-37,37);
+  if(b.tree<0){ if(want>=0)goal=vine(want); next=towards(flat(pos),goal,step); if(want>=0&&next.distanceTo(goal)<.1)b.tree=want; }
+  else{
+    const v=vine(b.tree), onTop=pos.y>=TOP-.05;
+    if(onTop&&want===b.tree){const c=trees[b.tree]; goal.x=clamp(goal.x,c.x-1.8,c.x+1.8); goal.z=clamp(goal.z,c.z-1.8,c.z+1.8); next=towards(flat(pos),goal,step).setY(TOP)}
+    else if(onTop&&flat(pos).distanceTo(v)>.1) next=towards(flat(pos),v,step).setY(TOP);
+    else{ climbing=true; goal=trees[b.tree]; next=v; const to=want===b.tree?TOP:0; next.y=pos.y+clamp(to-pos.y,-4*dt,4*dt); if(next.y<=.01&&want!==b.tree)b.tree=-1; }
+  }
+  const dir=flat(goal.clone().sub(next)); if(dir.lengthSq()>.01) b.root.rotation.y=Math.atan2(dir.x,dir.z);
+  if(b.tree<0){ let floor=0; for(const s of solids) if(s.max.y>0&&s.max.y<=2.5&&next.x>s.min.x&&next.x<s.max.x&&next.z>s.min.z&&next.z<s.max.z) floor=Math.max(floor,s.max.y);
+    next.y=THREE.MathUtils.clamp(floor,pos.y-6*dt,pos.y+6*dt); }
+  next.y=Math.max(next.y,level-.4,0); pos.copy(next);
+  const swing=climbing?Math.sin(time*14)*.3:0;
+  b.hands.forEach((h,i)=>h.position.set(i?.3:-.3,climbing?1.1+(i?-swing:swing):.25,.3));
+}
+function update(dt){
+  time+=dt; move(dt);
+  if(inHub){ swirl.rotation.z+=dt*2; if(head.y<-5) teleport(V(0,.1,-78));
+    if(Math.hypot(head.x-portal.x,head.z-portal.z)<1) openLobby(); return; }
+  if(inLobby){
+    lobbyTime+=dt; if(head.y<-5) teleport(V(0,.1,-50));
+    buttons.forEach((p,i)=>{if(lobbyTime>1.5&&(keys['Digit'+(i+1)]||(renderer.xr.isPresenting&&hands.some(h=>h.pos.distanceTo(p)<.25))))myVote=i});
+    const count=[0,0,0]; let total=0; if(myVote>=0){count[myVote]++;total++}
+    bots.forEach(b=>{if(lobbyTime>=b.t){count[b.v]++;total++}});
+    tags.forEach((t,i)=>t(`${names[i]}\n${count[i]} vote${count[i]===1?'':'s'}${myVote===i?'\n(you)':''}`));
+    timer('VOTE FOR A MAP\n'+Math.ceil(Math.max(20-lobbyTime,0)));
+    if(total<7&&lobbyTime<20) return;
+    const most=Math.max(...count), win=[0,1,2].filter(i=>count[i]===most); startRound(win[Math.random()*win.length|0]); return;
+  }
+  roundTime+=dt;
+  const level=-.2; water.position.y=level;
+  if(head.y<level||head.y<-5){setZombie(player,true); teleport(V(trees[0].x,6.3,trees[0].z))}
+  monkeys.slice(1).forEach(m=>{if(!m.zombie||roundTime>5) moveBot(m,level,dt)});
+  if(roundTime>5) for(const z of monkeys) if(z.zombie) for(const h of monkeys) if(!h.zombie){
+    const c=center(h);
+    if(center(z).distanceTo(c)<.7||(z.isPlayer&&hands.some(x=>x.pos.distanceTo(c)<.45))) setZombie(h,true);
+  }
+  if(!restart&&monkeys.every(m=>m.zombie)) restart=time+5;
+  if(restart&&time>restart) openHub();
+}
+function draw(){
+  const f=camera.getWorldDirection(V()).setY(0).normalize();
+  player.root.rotation.y=Math.atan2(f.x,f.z);
+  player.root.position.copy(head).addScaledVector(f,-.15); player.root.position.y-=.7;
+  player.root.updateMatrixWorld();
+  for(const h of hands) player.hands[1-h.side].position.copy(player.root.worldToLocal((h.touching?h.point:h.pos).clone()));
+  const bone=(m,a,b,t)=>{const d=b.clone().sub(a), l=d.length(); m.position.copy(a).addScaledVector(d,.5); m.quaternion.setFromUnitVectors(V(0,1,0),d.normalize()); m.scale.set(t,l/2,t)};
+  for(const m of monkeys) m.arms.forEach(([up,low,elbow],i)=>{
+    const from=V(i?.3:-.3,.8,0), to=m.hands[i].position, mid=from.clone().add(to).multiplyScalar(.5).add(V(i?.12:-.12,-.05,-.08));
+    bone(up,from,mid,.17); bone(low,mid,to,.14); elbow.position.copy(mid);
+  });
+}
+addEventListener('keydown',e=>keys[e.code]=true); addEventListener('keyup',e=>keys[e.code]=false);
+let yaw=0,pitch=0;
+addEventListener('pointermove',e=>{if(e.buttons&&!renderer.xr.isPresenting){yaw-=e.movementX*.004;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*.004));camera.rotation.set(pitch,yaw,0,'YXZ')}});
+renderer.xr.addEventListener('sessionstart',()=>setTimeout(openHub,500));
+openHub();
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{update(Math.min(clock.getDelta(),1/45)); draw(); renderer.render(scene,camera)});
+</script></body></html>
