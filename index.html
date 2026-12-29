@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jungle Swing VR</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#07140f;color:white;font:16px system-ui}
+canvas{display:block}
+#overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;background:#07140fee;z-index:2;padding:20px;box-sizing:border-box}
+.panel{max-width:560px;background:#10251d;border:1px solid #47745a;border-radius:20px;padding:26px;box-shadow:0 16px 50px #0008}
+h1{margin:0 0 8px;font-size:2rem}p{line-height:1.5;color:#d6e8db}
+button{background:#a5f078;color:#102015;border:0;border-radius:12px;padding:14px 20px;font-size:1rem;font-weight:800;cursor:pointer;margin:5px}
+button:disabled{opacity:.5;cursor:not-allowed}
+#status{font-size:13px;color:#c9e4d0;min-height:20px}
+#hud{position:absolute;top:12px;left:12px;padding:9px 12px;background:#06130dcc;border:1px solid #47745a;border-radius:10px;z-index:1;pointer-events:none}
+#hint{font-size:13px;color:#d6e8db}
+</style>
+</head>
+<body>
+<div id="hud">🌿 JUNGLE SWING VR <span id="score"> • Orbs: 0</span><div id="hint">In VR: push your hands against surfaces to launch.</div></div>
+<div id="overlay"><div class="panel">
+<h1>🌴 Jungle Swing VR</h1>
+<p>A small arm-powered VR playground. Push your controllers against surfaces to launch yourself, grab nearby platforms, and collect glowing orbs.</p>
+<p><b>Meta Quest:</b> Open this game from an HTTPS website in the Quest Browser. Press <b>Enter VR</b> and allow the VR session. The button must be pressed from inside the browser.</p>
+<button id="vrButton">Enter VR</button>
+<button id="desktopButton">Play desktop preview</button>
+<p id="status" role="status">Checking WebXR support…</p>
+<p style="font-size:12px">VR mode requires a WebXR-compatible browser and an HTTPS-hosted copy of this file. Opening the downloaded file directly will not enable VR.</p>
+</div></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x8ac6a0);
+scene.fog=new THREE.Fog(0x8ac6a0,18,65);
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.05,150);
+const rig=new THREE.Group(); scene.add(rig); rig.add(camera); camera.position.set(0,1.65,0);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true; renderer.shadowMap.enabled=true; document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xdfffe8,0x35513b,2));
+const sun=new THREE.DirectionalLight(0xffffff,2.2); sun.position.set(8,18,9); sun.castShadow=true; scene.add(sun);
+const mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:.85});
+const groundMat=mat(0x34764b),trunkMat=mat(0x68452d),leafMat=mat(0x17633d),rockMat=mat(0x657b70);
+const orbMat=new THREE.MeshStandardMaterial({color:0x9dfff1,emissive:0x22cbb0,emissiveIntensity:1.6});
+const solids=[];
+function box(x,y,z,sx,sy,sz,m){const o=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),m);o.position.set(x,y,z);o.castShadow=true;o.receiveShadow=true;scene.add(o);solids.push(new THREE.Box3().setFromObject(o));return o;}
+function sphere(x,y,z,r,m){const o=new THREE.Mesh(new THREE.SphereGeometry(r,18,14),m);o.position.set(x,y,z);o.castShadow=true;scene.add(o);return o;}
+box(0,-.35,0,44,.7,44,groundMat);
+for(let i=0;i<22;i++){const a=i*Math.PI*2/22,rad=16+(i%3)*1.4,x=Math.cos(a)*rad,z=Math.sin(a)*rad;box(x,2.2,z,.8,4.4,.8,trunkMat);sphere(x,5,z,2.3,leafMat);}
+box(-5,1.2,-5,5,.7,2,rockMat);box(5,2,-7,3,.7,3,rockMat);box(0,3,7,5,.7,2,rockMat);box(-9,2,3,2,.7,5,rockMat);
+const orbs=[];
+for(let i=0;i<13;i++){const x=(Math.random()-.5)*24,z=(Math.random()-.5)*24;if(Math.abs(x)<3&&Math.abs(z)<3)continue;const o=sphere(x,1.3,z,.28,orbMat);orbs.push(o);}
+const hands=[];
+for(let i=0;i<2;i++){const mesh=new THREE.Mesh(new THREE.SphereGeometry(.13,16,12),mat(i?0xffcf91:0x91d7ff));scene.add(mesh);hands.push({mesh,prev:new THREE.Vector3(),anchor:null,held:false,controller:null,inputSource:null});}
+for(let i=0;i<2;i++){
+ const c=renderer.xr.getController(i);scene.add(c);
+ c.addEventListener('connected',e=>{hands[i].controller=c;hands[i].inputSource=e.data;});
+ c.addEventListener('disconnected',()=>{hands[i].controller=null;hands[i].inputSource=null;hands[i].held=false;});
+}
+const velocity=new THREE.Vector3();
+let score=0,desktop=false;
+const keys={};
+addEventListener('keydown',e=>keys[e.code]=true);
+addEventListener('keyup',e=>keys[e.code]=false);
+function touchesSurface(p){
+ if(p.y<.25)return true;
+ for(const b of solids) if(p.x>b.min.x-.2&&p.x<b.max.x+.2&&p.y>b.min.y-.2&&p.y<b.max.y+.2&&p.z>b.min.z-.2&&p.z<b.max.z+.2)return true;
+ return false;
+}
+const status=document.getElementById('status');
+const vrButton=document.getElementById('vrButton');
+if(!navigator.xr){status.textContent='WebXR is not available here. Open this HTTPS page in the Meta Quest Browser to use VR.';vrButton.disabled=true;}
+else{navigator.xr.isSessionSupported('immersive-vr').then(ok=>{status.textContent=ok?'VR is ready. Press Enter VR.':'This browser/device did not report VR support. Open the hosted page in Quest Browser.';vrButton.disabled=!ok;}).catch(()=>{status.textContent='Could not check VR support. Try opening the hosted page in Quest Browser.';});}
+vrButton.addEventListener('click',async()=>{
+ try{
+  status.textContent='Starting VR…';
+  const session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','hand-tracking']});
+  await renderer.xr.setSession(session);
+  document.getElementById('overlay').style.display='none';
+ }catch(err){status.textContent='Could not enter VR: '+(err.message||err)+' — make sure this page is hosted on HTTPS and opened in Quest Browser.';}
+});
+document.getElementById('desktopButton').addEventListener('click',()=>{desktop=true;document.getElementById('overlay').style.display='none';});
+renderer.xr.addEventListener('sessionend',()=>{document.getElementById('overlay').style.display='flex';status.textContent='VR session ended. Press Enter VR to play again.';});
+let last=performance.now();
+renderer.setAnimationLoop(()=>{
+ const now=performance.now(),dt=Math.min((now-last)/1000,.04);last=now;
+ if(renderer.xr.isPresenting){
+  for(let i=0;i<2;i++){
+   const h=hands[i],c=h.controller;if(!c)continue;
+   const p=c.getWorldPosition(new THREE.Vector3());
+   h.mesh.position.copy(p);
+   const gp=h.inputSource?.gamepad;
+   const pressed=!!(gp&&gp.buttons&&((gp.buttons[0]?.pressed)||(gp.buttons[1]?.pressed)));
+   if(pressed&&!h.held&&touchesSurface(p)){h.held=true;h.anchor=p.clone();}
+   if(!pressed)h.held=false;
+   if(h.held&&h.anchor){const push=h.anchor.clone().sub(p);velocity.addScaledVector(push,Math.min(22,dt*34));}
+   else if(h.prev.lengthSq()>0){const movement=p.clone().sub(h.prev);if(movement.length()>.015&&touchesSurface(p))velocity.addScaledVector(movement,-1.35);}
+   h.prev.copy(p);
+  }
+  velocity.y-=9.8*dt;velocity.multiplyScalar(.992);
+  rig.position.addScaledVector(velocity,dt);
+  if(rig.position.y<0){rig.position.y=0;if(velocity.y<0)velocity.y=0;}
+  rig.position.x=THREE.MathUtils.clamp(rig.position.x,-19,19);
+  rig.position.z=THREE.MathUtils.clamp(rig.position.z,-19,19);
+ }else if(desktop){
+  const forward=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);forward.y=0;forward.normalize();
+  const right=new THREE.Vector3(1,0,0).applyQuaternion(camera.quaternion);right.y=0;right.normalize();
+  if(keys.KeyW)rig.position.addScaledVector(forward,dt*5);
+  if(keys.KeyS)rig.position.addScaledVector(forward,-dt*5);
+  if(keys.KeyA)rig.position.addScaledVector(right,-dt*5);
+  if(keys.KeyD)rig.position.addScaledVector(right,dt*5);
+  if(keys.Space&&rig.position.y<=0.01)velocity.y=5;
+  velocity.y-=9.8*dt;rig.position.y+=velocity.y*dt;
+  if(rig.position.y<0){rig.position.y=0;velocity.y=0;}
+ }
+ for(let i=orbs.length-1;i>=0;i--){const o=orbs[i];o.rotation.y+=dt*1.5;const head=renderer.xr.isPresenting?renderer.xr.getCamera().getWorldPosition(new THREE.Vector3()):camera.getWorldPosition(new THREE.Vector3());if(o.position.distanceTo(head)<.8){scene.remove(o);orbs.splice(i,1);score++;document.getElementById('score').textContent=' • Orbs: '+score;}}
+ renderer.render(scene,camera);
+});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+</script>
+</body>
+</html>
